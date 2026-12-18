@@ -5,6 +5,10 @@ touch display + rotary knob) controlling Home Assistant rooms. The device's
 ESPHome name is `waveshare-knob` (OTA hostname `waveshare-knob.local`) — do not
 rename it; the physical device and its HA identity depend on it.
 
+**Read README.md first**: it is the project knowledge base (design rationale,
+hardware constraints discovered on real hardware, the blinds dead-reckoning
+design, HA gotchas, and the backlog). This file covers only how to edit safely.
+
 ## The #1 recurring bug in this project — comment style
 
 ESPHome YAML embeds C++ lambdas. The comment rules differ by context and this
