@@ -1,0 +1,115 @@
+# =============================================================================
+# ambient.yaml — two-stage idle, wake handling, HA-synced ambient clock page
+# Stage 1 (after ${screen_timeout}): dim ambient clock at ${ambient_brightness}.
+# Stage 2 (after a further ${ambient_timeout}): backlight fades out, LVGL pauses.
+# Any touch/knob wakes: restores the page the user was on + fades backlight up.
+# =============================================================================
+
+globals:
+  - id: ambient_active      # true while the dim ambient clock / sleep stage is active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+# Clock source for the ambient screen; synced from Home Assistant over the API.
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time_sync:
+      then:
+        - script.execute: update_clock
+    on_time:
+      - seconds: 0                 # fire once per minute to refresh the ambient clock
+        then:
+          - script.execute: update_clock
+
+script:
+  # Two-stage idle. Stage 1 (after screen_timeout): drop to the dim ambient clock.
+  # Stage 2 (after a further ambient_timeout): fade the backlight out, then pause LVGL.
+  - id: idle_timeout
+    mode: restart
+    then:
+      - delay: ${screen_timeout}
+      - lambda: 'id(ambient_active) = true;'            # stage 1: ambient clock
+      - script.execute: update_clock
+      - lvgl.page.show:
+          id: page_ambient
+          animation: NONE                               # instant swap; the backlight dim is the "soft" cue
+      - light.turn_on:
+          id: backlight
+          brightness: ${ambient_brightness}
+      - delay: ${ambient_timeout}
+      - light.turn_off: backlight                       # stage 2: fade out (default_transition_length)
+      - delay: ${backlight_fade}                        # let the fade finish before pausing
+      - lvgl.pause:
+
+  # Wake from idle/sleep: restore the real page + fade the backlight back up.
+  # The UI is only restored when coming back from ambient/sleep, so an ordinary
+  # tap while already awake does NOT re-trigger a page transition.
+  - id: screen_wake
+    mode: restart
+    then:
+      - if:
+          condition:
+            or:
+              - lvgl.is_paused:
+              - lambda: 'return id(ambient_active);'
+          then:
+            - lambda: 'id(ambient_active) = false;'
+            - if:
+                condition:
+                  lvgl.is_paused:
+                then:
+                  - lvgl.resume:
+            - lvgl.widget.redraw:
+            - script.execute: go_state                  # bring back the page the user was on
+      - light.turn_on:
+          id: backlight
+          brightness: ${backlight_brightness}
+      - script.execute: idle_timeout
+
+  # Refresh the ambient clock + temperature labels (HH:MM and "<room>  NN.N°").
+  - id: update_clock
+    then:
+      - if:
+          condition:
+            lambda: 'return id(ha_time).now().is_valid();'
+          then:
+            - lvgl.label.update:
+                id: ambient_time_label
+                text: !lambda |-
+                  auto t = id(ha_time).now();
+                  char b[8]; snprintf(b, sizeof(b), "%02d:%02d", t.hour, t.minute);
+                  return std::string(b);
+          else:
+            - lvgl.label.update:
+                id: ambient_time_label
+                text: "--:--"
+      - lvgl.label.update:
+          id: ambient_temp_label
+          text: !lambda |-
+            const char* n[] = {"Living room","Hallway","Office","Bedroom"};
+            char b[40]; snprintf(b, sizeof(b), "%s   %.1f°", n[id(selected_room)], id(room_current)[id(selected_room)]);
+            return std::string(b);
+
+lvgl:
+  pages:
+    # --- Ambient clock (stage-1 idle: dim HH:MM + room/temp, before full sleep) ---
+    - id: page_ambient
+      bg_color: 0x000000
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            id: ambient_time_label
+            align: CENTER
+            y: -14
+            text: "--:--"
+            text_font: font_big
+            text_color: 0x5A5A5A        # dim grey for a nighttime ambient look
+        - label:
+            id: ambient_temp_label
+            align: CENTER
+            y: 46
+            text: ""
+            text_font: font_title
+            text_color: 0x454545

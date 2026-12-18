@@ -1,0 +1,614 @@
+# =============================================================================
+# navigation.yaml — UI state machine, central render, room grid + category carousel
+#
+# UI states: 0=room menu  1=category carousel  2=heat  3=light  4=blinds
+# Rooms:     0=Living room  1=Hallway  2=Office  3=Bedroom
+# Categories: every room has Heat + Light; Office/Bedroom add Blinds (3 vs 2).
+#
+# go_state: shows the page for ui_state (instant; see ui_core.yaml for why),
+#           toggles the carousel-only edge vignette, then calls render.
+# render:   the single place that paints dynamic content on whichever page is
+#           active (carousel bend, heat labels/arc, light label, blinds labels).
+# Tap feedback: room quadrants "light up" (dim gold tint + gold icon/label) for
+# ${tap_ack_ms}, navigate, THEN reset the now-hidden quadrant -- resetting after
+# the swap means the highlight never blinks back to black on screen. Carousel
+# center + back arrows flash accent-gold the same way (style changes invalidate
+# only that widget: cheap partial repaint, no full-screen redraw).
+# =============================================================================
+
+globals:
+  - id: ui_state
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: nav_back            # true = "back" nav. Unused with instant page swaps; kept for future slides.
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: menu_index
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: selected_room
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+script:
+  - id: go_state
+    then:
+      - lambda: |-                                   # edge vignette on the carousel page only (state 1)
+          if (id(ui_state) == 1) lv_obj_clear_flag(id(edge_vignette), LV_OBJ_FLAG_HIDDEN);
+          else lv_obj_add_flag(id(edge_vignette), LV_OBJ_FLAG_HIDDEN);
+      - if:
+          condition: {lambda: 'return id(ui_state) == 0;'}             # rooms
+          then:
+            - lvgl.page.show:
+                id: page_room
+                animation: NONE
+      - if:
+          condition: {lambda: 'return id(ui_state) == 1;'}             # category carousel
+          then:
+            - lvgl.page.show:
+                id: page_category
+                animation: NONE
+      - if:
+          condition: {lambda: 'return id(ui_state) == 2;'}
+          then:
+            - lambda: |-
+                id(target_temp) = id(room_target)[id(selected_room)];
+                lv_obj_t *arc = id(target_arc);
+                lv_anim_del(arc, NULL);
+                float tf = (id(target_temp) - ${temp_min}) / (${temp_max} - ${temp_min});
+                if (tf < 0) tf = 0;
+                if (tf > 1) tf = 1;
+                lv_arc_set_value(arc, (int32_t) lroundf(tf * 1000.0f));
+            - lvgl.page.show:
+                id: page_heat
+                animation: NONE
+      - if:
+          condition: {lambda: 'return id(ui_state) == 3;'}
+          then:
+            - lvgl.page.show:
+                id: page_light
+                animation: NONE
+      - if:
+          condition: {lambda: 'return id(ui_state) == 4;'}
+          then:
+            - lvgl.page.show:
+                id: page_blinds
+                animation: NONE
+      - script.execute: render
+
+  - id: render
+    then:
+      - if:
+          condition: {lambda: 'return id(ui_state) == 1;'}
+          then:
+            # set the curved carousel layout + colors for the current selection (no animation)
+            - lambda: |-
+                int idx = id(menu_index);
+                int N = (id(selected_room) >= 2) ? 3 : 2;   // Office/Bedroom add Blinds
+                // carousel order reversed: NEXT item peeks on the left, PREVIOUS on the right
+                int li = ((idx + 1) % N + N) % N;
+                int ri = ((idx - 1) % N + N) % N;
+                const char* g[]  = {"\U000F0238", "\U000F0335", "\U000F00AC"};
+                const char* nm[] = {"Heat", "Light", "Blinds"};
+                const char* rn[] = {"Living room","Hallway","Office","Bedroom"};
+                lv_label_set_text(id(ic_left),   g[li]);
+                lv_label_set_text(id(ic_center), g[idx]);
+                lv_label_set_text(id(ic_right),  g[ri]);
+                lv_label_set_text(id(category_name_label), nm[idx]);
+                lv_label_set_text(id(category_room_label), rn[id(selected_room)]);
+                lv_obj_t *cir[3] = { id(cir_left), id(cir_center), id(cir_right) };
+                lv_obj_t *ico[3] = { id(ic_left),  id(ic_center),  id(ic_right)  };
+                float base[3] = { -30.0f, 0.0f, 30.0f };
+                for (int i = 0; i < 3; i++) {
+                  float ar = base[i] * 0.01745329f;
+                  lv_obj_set_x(cir[i], (int) lroundf(300.0f * sinf(ar)));
+                  lv_obj_set_y(cir[i], (int) lroundf(-60.0f + 300.0f * (1.0f - cosf(ar))));
+                  float t = fabsf(base[i]) / 30.0f;
+                  if (t < 0) t = 0; if (t > 1) t = 1;
+                  lv_color_t bg  = lv_color_make((uint8_t) lroundf(211 * (1 - t)),
+                                                 (uint8_t) lroundf(150 * (1 - t)),
+                                                 (uint8_t) lroundf(76  * (1 - t)));
+                  lv_color_t icc = lv_color_make((uint8_t) lroundf(211 * t),
+                                                 (uint8_t) lroundf(150 * t),
+                                                 (uint8_t) lroundf(76  * t));
+                  lv_obj_set_style_bg_color(cir[i], bg, LV_PART_MAIN);
+                  lv_obj_set_style_text_color(ico[i], icc, LV_PART_MAIN);
+                }
+      - if:
+          condition: {lambda: 'return id(ui_state) == 2;'}
+          then:
+            - lvgl.label.update:
+                id: heat_current_label
+                text: !lambda |-
+                  char b[20]; snprintf(b, sizeof(b), "now %.1f°", id(room_current)[id(selected_room)]); return std::string(b);
+            - lvgl.label.update:
+                id: heat_target_label
+                text: !lambda |-
+                  char b[16]; snprintf(b, sizeof(b), "%.1f°", id(target_temp)); return std::string(b);
+            - lvgl.label.update:
+                id: heat_mode_label
+                text: !lambda |-
+                  const char* m[] = {"Idle","Heating","Off","Cooling"};
+                  int c = id(room_action)[id(selected_room)];
+                  if (c < 0 || c > 3) c = 0;
+                  return std::string(m[c]);
+            - if:
+                condition: {lambda: 'return id(room_action)[id(selected_room)] == 1;'}
+                then:
+                  - lvgl.label.update:
+                      id: heat_mode_label
+                      bg_color: 0x333333
+                      text_color: 0xD3964C
+                else:
+                  - if:
+                      condition: {lambda: 'return id(room_action)[id(selected_room)] == 3;'}
+                      then:
+                        - lvgl.label.update:
+                            id: heat_mode_label
+                            bg_color: 0x333333
+                            text_color: 0x4C96D3
+                      else:
+                        - if:
+                            condition: {lambda: 'return id(room_action)[id(selected_room)] == 2;'}
+                            then:
+                              - lvgl.label.update:
+                                  id: heat_mode_label
+                                  bg_color: 0x262626
+                                  text_color: 0x868686
+                            else:
+                              - lvgl.label.update:
+                                  id: heat_mode_label
+                                  bg_color: 0x333333
+                                  text_color: 0xFFFFFF
+            - script.execute: animate_arc
+      - if:
+          condition: {lambda: 'return id(ui_state) == 3;'}
+          then:
+            - lvgl.label.update:
+                id: light_room_label
+                text: !lambda |-
+                  const char* n[] = {"Living room","Hallway","Office","Bedroom"};
+                  return std::string(n[id(selected_room)]);
+      - if:
+          condition: {lambda: 'return id(ui_state) == 4;'}
+          then:
+            - lvgl.label.update:
+                id: blinds_room_label
+                text: !lambda |-
+                  const char* n[] = {"Living room","Hallway","Office","Bedroom"};
+                  return std::string(n[id(selected_room)]);
+            - lvgl.label.update:
+                id: blinds_pos_label
+                text: !lambda |-
+                  int room = id(selected_room);
+                  int p = id(blinds_pos)[room];
+                  if (id(blinds_move_room) == room && id(blinds_move_dir) != 0) {
+                    // moving: show the dead-reckoned live estimate
+                    const uint32_t travel = (uint32_t) ((room == 2) ? id(travel_ms_office) : id(travel_ms_bedroom));
+                    int32_t d = (int32_t) ((millis() - id(blinds_move_ms)) * 100 / travel);
+                    p = id(blinds_move_start) + id(blinds_move_dir) * d;
+                    if (p < 0) p = 0;
+                    if (p > 100) p = 100;
+                  }
+                  if (p < 0) return std::string("--%");
+                  char b[8]; snprintf(b, sizeof(b), "%d%%", p); return std::string(b);
+
+  # Tap handling: room grid selects the active room; carousel selects center item.
+  # Both transitions are "forward" -> nav_back cleared (relevant only in slide mode).
+  - id: handle_tap
+    then:
+      - lambda: |-
+          id(nav_back) = false;
+          int st = id(ui_state);
+          if (st == 0) {                       // room -> category
+            id(selected_room) = id(menu_index);
+            id(ui_state) = 1;
+            id(menu_index) = 0;
+          } else if (st == 1) {                // category select
+            if (id(menu_index) == 0) id(ui_state) = 2;        // Heat
+            else if (id(menu_index) == 1) id(ui_state) = 3;   // Light
+            else id(ui_state) = 4;                            // Blinds (Office/Bedroom only)
+          }
+      - script.execute: go_state
+
+  # Room tap: light the quadrant up (dim warm tint, icon+label in accent gold)
+  # for tap_ack_ms, navigate, THEN reset the now-hidden quadrant -- resetting
+  # after the swap means the highlight never blinks back to black on screen.
+  - id: select_room
+    parameters:
+      idx: int
+    mode: single
+    then:
+      - lambda: |-                               # light it up: dim gold tint + gold content
+          lv_obj_t* bt[4] = { id(room_btn_0), id(room_btn_1), id(room_btn_2), id(room_btn_3) };
+          lv_obj_t* ic[4] = { id(room_ic_0),  id(room_ic_1),  id(room_ic_2),  id(room_ic_3)  };
+          lv_obj_t* lb[4] = { id(room_lbl_0), id(room_lbl_1), id(room_lbl_2), id(room_lbl_3) };
+          lv_obj_set_style_bg_color(bt[idx], lv_color_hex(0x3A2A17), LV_PART_MAIN);
+          lv_obj_set_style_bg_opa(bt[idx], LV_OPA_COVER, LV_PART_MAIN);
+          lv_obj_set_style_text_color(ic[idx], lv_color_hex(0xD3964C), LV_PART_MAIN);
+          lv_obj_set_style_text_color(lb[idx], lv_color_hex(0xD3964C), LV_PART_MAIN);
+      - delay: ${tap_ack_ms}                     # hold the ack; LVGL paints the invalidated quadrant during this delay
+      - lambda: 'id(menu_index) = idx;'
+      - script.execute: handle_tap               # navigate FIRST (no blink back to black before the swap)
+      - lambda: |-                               # then quietly reset the hidden quadrant for the next visit
+          lv_obj_t* bt[4] = { id(room_btn_0), id(room_btn_1), id(room_btn_2), id(room_btn_3) };
+          lv_obj_t* ic[4] = { id(room_ic_0),  id(room_ic_1),  id(room_ic_2),  id(room_ic_3)  };
+          lv_obj_t* lb[4] = { id(room_lbl_0), id(room_lbl_1), id(room_lbl_2), id(room_lbl_3) };
+          lv_obj_set_style_bg_color(bt[idx], lv_color_hex(0x000000), LV_PART_MAIN);
+          lv_obj_set_style_text_color(ic[idx], lv_color_hex(0xE6E6E6), LV_PART_MAIN);
+          lv_obj_set_style_text_color(lb[idx], lv_color_hex(0xCCCCCC), LV_PART_MAIN);
+
+  # Step the active menu by +1/-1. Called by swipe (carousel only).
+  - id: step_menu
+    parameters:
+      dir: int
+    then:
+      - lambda: |-
+          int st = id(ui_state);
+          int n = (st == 1) ? ((id(selected_room) >= 2) ? 3 : 2) : 0;   // Office/Bedroom add Blinds
+          if (n == 0) return;
+          id(menu_index) = ((id(menu_index) + dir) % n + n) % n;
+          id(render).execute();
+
+  # Back out of a control screen to the category carousel.
+  # menu_index is left untouched so the carousel re-opens on the SAME category
+  # that was just being controlled (it isn't changed while on a control page).
+  - id: go_back
+    then:
+      - lambda: 'id(ui_state) = 1; id(nav_back) = true;'
+      - script.execute: go_state
+
+  # Back out of the category carousel to the room menu.
+  - id: go_rooms
+    then:
+      - lambda: |-
+          id(ui_state) = 0;
+          id(menu_index) = id(selected_room);
+          id(nav_back) = true;
+      - script.execute: go_state
+
+lvgl:
+  pages:
+    # --- Room grid: 2x2 full-quadrant buttons (icon + label) + divider cross ---
+    # Each button fills its quadrant (radius 0, flush-tiled). Icon/label sit ~15px
+    # toward screen centre. Tap feedback = PRESSED tint for holds + select_room
+    # light-up for quick taps.
+    - id: page_room
+      scrollbar_mode: "OFF"
+      widgets:
+        - button:                      # TL = Living room (room 0)
+            id: room_btn_0
+            align: TOP_LEFT
+            x: 0
+            y: 0
+            width: 180
+            height: 180
+            radius: 0
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x3A2A17       # held: same dim gold tint as the tap ack
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: select_room
+                          idx: 0
+            widgets:
+              - label:
+                  id: room_ic_0
+                  align: CENTER
+                  x: 15
+                  y: -2
+                  text: "\U000F04B9"           # mdi:sofa
+                  text_font: font_icon_big
+                  text_color: 0xE6E6E6
+              - label:
+                  id: room_lbl_0
+                  align: CENTER
+                  x: 15
+                  y: 42
+                  text: "Living room"
+                  text_font: font_title
+                  text_color: 0xCCCCCC
+        - button:                      # TR = Hallway (room 1)
+            id: room_btn_1
+            align: TOP_RIGHT
+            x: 0
+            y: 0
+            width: 180
+            height: 180
+            radius: 0
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x3A2A17       # held: same dim gold tint as the tap ack
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: select_room
+                          idx: 1
+            widgets:
+              - label:
+                  id: room_ic_1
+                  align: CENTER
+                  x: -15
+                  y: -2
+                  text: "\U000F109E"           # mdi:coat-rack
+                  text_font: font_icon_big
+                  text_color: 0xE6E6E6
+              - label:
+                  id: room_lbl_1
+                  align: CENTER
+                  x: -15
+                  y: 42
+                  text: "Hallway"
+                  text_font: font_title
+                  text_color: 0xCCCCCC
+        - button:                      # BL = Office (room 2)
+            id: room_btn_2
+            align: BOTTOM_LEFT
+            x: 0
+            y: 0
+            width: 180
+            height: 180
+            radius: 0
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x3A2A17       # held: same dim gold tint as the tap ack
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: select_room
+                          idx: 2
+            widgets:
+              - label:
+                  id: room_ic_2
+                  align: CENTER
+                  x: 15
+                  y: -32
+                  text: "\U000F1239"           # mdi:desk
+                  text_font: font_icon_big
+                  text_color: 0xE6E6E6
+              - label:
+                  id: room_lbl_2
+                  align: CENTER
+                  x: 15
+                  y: 12
+                  text: "Office"
+                  text_font: font_title
+                  text_color: 0xCCCCCC
+        - button:                      # BR = Bedroom (room 3)
+            id: room_btn_3
+            align: BOTTOM_RIGHT
+            x: 0
+            y: 0
+            width: 180
+            height: 180
+            radius: 0
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x3A2A17       # held: same dim gold tint as the tap ack
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: select_room
+                          idx: 3
+            widgets:
+              - label:
+                  id: room_ic_3
+                  align: CENTER
+                  x: -15
+                  y: -32
+                  text: "\U000F02E3"           # mdi:bed
+                  text_font: font_icon_big
+                  text_color: 0xE6E6E6
+              - label:
+                  id: room_lbl_3
+                  align: CENTER
+                  x: -15
+                  y: 12
+                  text: "Bedroom"
+                  text_font: font_title
+                  text_color: 0xCCCCCC
+        - obj:                         # vertical divider (drawn on top, non-clickable)
+            align: CENTER
+            width: 2
+            height: 360
+            radius: 0
+            bg_color: 0x4A4A4A
+            bg_opa: 100%
+            border_width: 0
+            pad_all: 0
+            clickable: false
+        - obj:                         # horizontal divider (drawn on top, non-clickable)
+            align: CENTER
+            width: 360
+            height: 2
+            radius: 0
+            bg_color: 0x4A4A4A
+            bg_opa: 100%
+            border_width: 0
+            pad_all: 0
+            clickable: false
+
+    # --- Curved icon carousel (selected rides highest; sides invert color) ---
+    # Layout + colors set by render; dial/swipe snap to the new selection.
+    # Scrolling disabled (peeking circles overflow the page) -> no scrollbars.
+    # Order: NEXT item peeks on the LEFT, PREVIOUS on the RIGHT (reversed rotation).
+    # Category count is room-dependent (2 normally, 3 for Office/Bedroom w/ Blinds);
+    # the 3-circle bend always shows prev/center/next, so it suits both counts.
+    - id: page_category
+      scrollbar_mode: "OFF"
+      widgets:
+        - obj:                         # left peek (non-clickable, inverted look)
+            id: cir_left
+            align: CENTER
+            x: -150
+            y: -20
+            width: 88
+            height: 88
+            radius: 44
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 3
+            border_color: 0xD3964C
+            pad_all: 0
+            clickable: false
+            widgets:
+              - label:
+                  id: ic_left
+                  align: CENTER
+                  text: "\U000F0335"
+                  text_font: font_icon_big
+                  text_color: 0xD3964C
+        - obj:                         # right peek (non-clickable, inverted look)
+            id: cir_right
+            align: CENTER
+            x: 150
+            y: -20
+            width: 88
+            height: 88
+            radius: 44
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 3
+            border_color: 0xD3964C
+            pad_all: 0
+            clickable: false
+            widgets:
+              - label:
+                  id: ic_right
+                  align: CENTER
+                  text: "\U000F0335"
+                  text_font: font_icon_big
+                  text_color: 0xD3964C
+        - button:                      # center = selected (top of the bend); tap (no drag) to enter
+            id: cir_center
+            align: CENTER
+            x: 0
+            y: -60
+            width: 88
+            height: 88
+            radius: 44
+            bg_color: 0xD3964C
+            bg_opa: 100%
+            border_width: 3
+            border_color: 0xD3964C
+            shadow_width: 0
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'   # suppress if the touch was a swipe
+                    then:
+                      - lambda: 'lv_obj_set_style_bg_color(id(cir_center), lv_color_hex(0xF0C890), LV_PART_MAIN);'   # flash brighter gold
+                      - delay: ${tap_ack_ms}   # style change invalidated just the widget; LVGL paints it during this delay
+                      - lambda: 'lv_obj_set_style_bg_color(id(cir_center), lv_color_hex(0xD3964C), LV_PART_MAIN);'   # restore (render resets it anyway)
+                      - script.execute: handle_tap
+            widgets:
+              - label:
+                  id: ic_center
+                  align: CENTER
+                  text: "\U000F0238"
+                  text_font: font_icon_big
+                  text_color: 0x1A1A1A
+        - label:
+            id: category_name_label
+            align: CENTER
+            y: 20
+            text: "Heat"
+            text_font: font_value
+            text_color: 0xFFFFFF
+        - label:
+            id: category_room_label
+            align: CENTER
+            y: 52
+            text: "Room"
+            text_font: font_title
+            text_color: 0x888888
+        - button:                      # back arrow -> room menu (tap only)
+            id: category_back_btn
+            align: CENTER
+            y: ${back_btn_y}
+            width: 96
+            height: 96
+            bg_opa: 0%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(category_back_bg), lv_color_hex(0xD3964C), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(category_back_bg), LV_OPA_COVER, LV_PART_MAIN);
+                      - delay: ${tap_ack_ms}   # style change invalidated just the widget; LVGL paints it during this delay
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(category_back_bg), lv_color_hex(0x474747), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(category_back_bg), (lv_opa_t) 89, LV_PART_MAIN);   // back to 35%
+                      - script.execute: go_rooms
+            widgets:
+              - obj:
+                  id: category_back_bg
+                  align: CENTER
+                  width: 64
+                  height: 64
+                  radius: 32
+                  bg_color: 0x474747
+                  bg_opa: 35%
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "\U000F004D"
+                        text_font: font_icon
+                        text_color: 0x888888

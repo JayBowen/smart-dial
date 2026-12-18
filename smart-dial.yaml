@@ -1,0 +1,49 @@
+# =============================================================================
+# Smart Dial — Waveshare ESP32-S3-Knob-Touch-LCD-1.8 multi-room controller
+# -----------------------------------------------------------------------------
+# Entry point: device identity + tunables (substitutions) + package list.
+# Architecture overview: README.md.  Agent/editing guide: CLAUDE.md.
+#
+# The boot page is shown explicitly in on_boot, so nothing relies on the
+# order in which packages contribute their lvgl pages.
+# =============================================================================
+
+substitutions:
+  screen_timeout: "30s"
+  temp_min: "15"
+  temp_max: "25"
+  backlight_brightness: "60%"
+  swipe_min: "40"          # min horizontal travel (px) to count as a swipe
+  tap_max: "12"            # (unused directly now; kept for reference)
+  back_btn_y: "130"        # shared vertical offset for every back arrow
+  tap_ack_ms: "100ms"      # how long a tap is acknowledged (flash) before navigating
+  ambient_timeout: "60s"   # time on the dim ambient clock screen before full sleep
+  ambient_brightness: "25%"  # backlight level while the ambient clock shows
+  backlight_fade: "300ms"  # backlight fade duration (wake up / dim down / sleep off)
+  blinds_travel_s: "10"    # INITIAL seed for the full open<->close travel time; the
+                           # firmware self-calibrates per blind from real runs
+                           # (learned values persist across reboots)
+
+esphome:
+  name: waveshare-knob            # keep as-is: OTA hostname + HA identity of the live device
+  friendly_name: Waveshare Knob
+  min_version: 2026.4.0
+  on_boot:
+    - lvgl.page.show: page_connecting    # explicit boot page (independent of page merge order)
+    - script.execute: screen_wake
+    - lambda: |-                     # peeking circles overflow the carousel page; no scrollbars.
+        lv_obj_clear_flag(id(edge_vignette), LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(id(page_category)->obj, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(id(edge_vignette), LV_OBJ_FLAG_HIDDEN);
+
+packages:
+  hardware:     !include packages/hardware.yaml
+  connectivity: !include packages/connectivity.yaml
+  fonts:        !include packages/fonts.yaml
+  ui_core:      !include packages/ui_core.yaml
+  navigation:   !include packages/navigation.yaml
+  input:        !include packages/input.yaml
+  climate:      !include packages/climate.yaml
+  light:        !include packages/light.yaml
+  blinds:       !include packages/blinds.yaml
+  ambient:      !include packages/ambient.yaml

@@ -1,0 +1,154 @@
+# =============================================================================
+# input.yaml — touch gesture classification + rotary encoder behavior
+# Gesture model: a touch is a TAP unless it travels >= ${swipe_min} px
+# (touch_moved), in which case every button's on_click is suppressed and a
+# horizontal swipe steps the carousel. Buttons check `!id(touch_moved)`.
+# A touch or knob turn that wakes the device from ambient/sleep is CONSUMED
+# (it only wakes; it does not also click or step).
+# =============================================================================
+
+globals:
+  - id: encoder_last
+    type: int
+    restore_value: false
+    initial_value: '0'
+  # --- gesture tracking (swipe vs tap) ---
+  - id: touch_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: touch_woke
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: touch_moved          # set true once travel passes swipe_min; suppresses button clicks
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: touch_start_x
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: touch_start_y
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: touch_last_x
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: touch_last_y
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+touchscreen:
+  - platform: cst816
+    id: knob_touchscreen
+    interrupt_pin: GPIO9
+    reset_pin: GPIO10
+    on_touch:                                  # fires once on first contact
+      - if:
+          condition:
+            or:
+              - lvgl.is_paused:
+              - lambda: 'return id(ambient_active);'
+          then:
+            - script.execute: screen_wake          # asleep/ambient: wake + mark gesture consumed
+            - lambda: 'id(touch_woke) = true; id(touch_active) = false; id(touch_moved) = false;'
+          else:
+            - script.execute: idle_timeout
+            - lambda: 'id(touch_active) = false; id(touch_moved) = false;'   # fresh gesture
+    on_update:                                 # fires on every report (tracks movement)
+      - lambda: |-
+          if (id(touch_woke)) return;              // gesture began while asleep -> ignore
+          if (touches.empty()) return;
+          int x = touches[0].x;
+          int y = touches[0].y;
+          if (!id(touch_active)) {                 // first sample of this gesture
+            id(touch_active)  = true;
+            id(touch_moved)   = false;
+            id(touch_start_x) = x;
+            id(touch_start_y) = y;
+          }
+          id(touch_last_x) = x;
+          id(touch_last_y) = y;
+          int dx = x - id(touch_start_x);
+          int dy = y - id(touch_start_y);
+          int adx = dx < 0 ? -dx : dx;
+          int ady = dy < 0 ? -dy : dy;
+          if (adx >= ${swipe_min} || ady >= ${swipe_min}) id(touch_moved) = true;  // it's a drag, not a tap
+    on_release:
+      - lambda: |-
+          // NOTE: do NOT clear touch_moved here -- LVGL reads it when it fires the
+          // button click on this same release. It is reset at the next gesture start.
+          if (!id(touch_active)) { id(touch_woke) = false; return; }   // woke-only gesture
+          id(touch_active) = false;
+          id(touch_woke)   = false;
+          if (!id(connected)) return;
+          int dx  = id(touch_last_x) - id(touch_start_x);
+          int dy  = id(touch_last_y) - id(touch_start_y);
+          int adx = dx < 0 ? -dx : dx;
+          int ady = dy < 0 ? -dy : dy;
+          int st  = id(ui_state);
+          // Horizontal swipe steps the carousel (state 1 only), matching the
+          // reversed carousel order so the strip drags with your finger. If it
+          // feels mirrored on real hardware (rotation:180 can mirror X), swap
+          // this line to: int dir = (dx > 0) ? -1 : 1;
+          if (st == 1 && adx >= ${swipe_min} && adx > ady) {
+            int dir = (dx > 0) ? 1 : -1;
+            id(step_menu).execute(dir);
+            return;
+          }
+          // Room-grid taps are handled per-quadrant by each button's on_click.
+
+sensor:
+  - platform: rotary_encoder_custom
+    id: knob_encoder
+    pin_a: GPIO8
+    pin_b: GPIO7
+    min_value: -100000
+    max_value: 100000
+    restore_mode: RESTORE_DEFAULT_ZERO
+    on_value:
+      then:
+        - if:
+            condition:
+              or:
+                - lvgl.is_paused:
+                - lambda: 'return id(ambient_active);'
+            then:
+              # waking from ambient/sleep: consume this turn, don't act on it
+              - script.execute: screen_wake
+              - lambda: 'id(encoder_last) = (int) id(knob_encoder).state;'
+            else:
+              - script.execute: screen_wake
+              - lambda: |-
+                  int cur = (int) id(knob_encoder).state;
+                  if (!id(connected)) { id(encoder_last) = cur; return; }   // ignore knob while disconnected
+                  int delta = cur - id(encoder_last);
+                  id(encoder_last) = cur;
+                  if (delta == 0) return;
+                  int st = id(ui_state);
+                  // state 0 (room grid) has no dial action -- selection is tap-only.
+                  // state 4 (blinds) is button-only -- no dial action.
+                  if (st == 1) {
+                    int n = (id(selected_room) >= 2) ? 3 : 2;   // Office/Bedroom add Blinds
+                    id(menu_index) = ((id(menu_index) + delta) % n + n) % n;
+                  } else if (st == 2) {
+                    float t = id(target_temp) + (float) delta * 0.5f;
+                    t = roundf(t * 2.0f) / 2.0f;
+                    if (t > ${temp_max}) t = ${temp_max};
+                    if (t < ${temp_min}) t = ${temp_min};
+                    id(target_temp) = t;
+                    id(room_target)[id(selected_room)] = t;
+                  }
+              - if:
+                  condition: {lambda: 'return id(connected) && id(ui_state) == 1;'}
+                  then:
+                    - script.execute: render
+              - if:
+                  condition: {lambda: 'return id(connected) && id(ui_state) == 2;'}
+                  then:
+                    - script.execute: render
+                    - script.execute: push_target

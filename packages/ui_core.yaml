@@ -1,0 +1,90 @@
+# =============================================================================
+# ui_core.yaml — LVGL root config, edge vignette (top layer), connecting page
+# Perf rationale (do not "re-enable animations" casually):
+#   - buffer_size 100% -> full-screen buffer in PSRAM: one flush per change,
+#     no top-to-bottom refill banding.
+#   - Page changes are INSTANT (animation: NONE everywhere). The S3 cannot
+#     render full-screen LVGL animations smoothly: each 360x360 frame costs
+#     ~20-40ms to render + flush, and a fade blends TWO full pages per frame,
+#     yielding 2-3 real frames = judder. Motion is reserved for what runs
+#     smoothly: LEDC hardware backlight fades and small-region tweens.
+# =============================================================================
+
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - knob_touchscreen
+  rotation: 180
+  buffer_size: 100%            # full-screen buffer (PSRAM): no refill banding on page changes
+  bg_color: 0x000000
+
+  # Side-only vignette: two horizontal-gradient objects, one hugging each edge.
+  # Left: opaque black at the edge fading to transparent inward. Right: mirrored.
+  # Shown on the carousel page only (edge_vignette is toggled HIDDEN in go_state).
+  top_layer:
+    widgets:
+      - obj:
+          id: edge_vignette
+          align: CENTER
+          width: 360
+          height: 360
+          bg_opa: 0%
+          border_width: 0
+          pad_all: 0
+          clickable: false
+          scrollbar_mode: "OFF"
+          widgets:
+            - obj:                       # left edge: opaque (edge) -> transparent (inward)
+                align: LEFT_MID
+                x: 0
+                width: 120
+                height: 360
+                radius: 0
+                border_width: 0
+                pad_all: 0
+                clickable: false
+                bg_opa: 100%
+                bg_color: 0x000000
+                bg_main_opa: 100%        # left stop (screen edge): opaque
+                bg_grad_color: 0x000000
+                bg_grad_opa: 0%          # right stop (inward): transparent
+                bg_grad_dir: HOR
+            - obj:                       # right edge: transparent (inward) -> opaque (edge)
+                align: RIGHT_MID
+                x: 0
+                width: 120
+                height: 360
+                radius: 0
+                border_width: 0
+                pad_all: 0
+                clickable: false
+                bg_opa: 100%
+                bg_color: 0x000000
+                bg_main_opa: 0%          # left stop (inward): transparent
+                bg_grad_color: 0x000000
+                bg_grad_opa: 100%        # right stop (screen edge): opaque
+                bg_grad_dir: HOR
+
+  pages:
+    # Shown at boot (explicitly, from on_boot) and whenever HA is not connected
+    - id: page_connecting
+      widgets:
+        - spinner:
+            align: CENTER
+            y: -12
+            width: 96
+            height: 96
+            spin_time: 1s
+            arc_length: 60deg
+            arc_width: 8
+            arc_color: 0x333333
+            indicator:
+              arc_color: 0xD3964C
+              arc_width: 8
+        - label:
+            align: CENTER
+            y: 66
+            text: "Connecting..."
+            text_font: font_title
+            text_color: 0x888888

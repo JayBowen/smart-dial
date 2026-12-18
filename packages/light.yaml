@@ -1,0 +1,70 @@
+# =============================================================================
+# light.yaml — light control page (placeholder; real controls not built yet)
+# =============================================================================
+
+lvgl:
+  pages:
+    - id: page_light
+      widgets:
+        - label:
+            id: light_room_label
+            align: TOP_MID
+            y: 10
+            text: "Room"
+            text_font: font_value
+            text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            y: -10
+            text: "Light"
+            text_font: font_value
+            text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            y: 30
+            text: "coming soon"
+            text_font: font_title
+            text_color: 0x888888
+        - button:
+            id: light_back_btn
+            align: CENTER
+            y: ${back_btn_y}
+            width: 96
+            height: 96
+            bg_opa: 0%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(light_back_bg), lv_color_hex(0xD3964C), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(light_back_bg), LV_OPA_COVER, LV_PART_MAIN);
+                      - delay: ${tap_ack_ms}   # style change invalidated just the widget; LVGL paints it during this delay
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(light_back_bg), lv_color_hex(0x474747), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(light_back_bg), (lv_opa_t) 89, LV_PART_MAIN);   // back to 35%
+                      - script.execute: go_back
+            widgets:
+              - obj:
+                  id: light_back_bg
+                  align: CENTER
+                  width: 64
+                  height: 64
+                  radius: 32
+                  bg_color: 0x474747
+                  bg_opa: 35%
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "\U000F004D"
+                        text_font: font_icon
+                        text_color: 0x888888

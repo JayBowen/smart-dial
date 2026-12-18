@@ -1,0 +1,35 @@
+# =============================================================================
+# connectivity.yaml — logging, HA API, OTA, WiFi, and the `connected` flag
+# While HA is unreachable the UI parks on page_connecting; reconnecting
+# restores the page the user was on (via go_state).
+# =============================================================================
+
+logger:
+  level: INFO                # less UART spam than DEBUG -> a little CPU back (use baud_rate: 0 to disable entirely)
+
+globals:
+  - id: connected            # true while the HA API client is connected
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+api:
+  reboot_timeout: 0s
+  on_client_connected:
+    - lambda: 'id(connected) = true; id(nav_back) = false;'
+    - script.execute: go_state
+  on_client_disconnected:
+    - lambda: |-
+        id(connected) = false;
+        lv_obj_add_flag(id(edge_vignette), LV_OBJ_FLAG_HIDDEN);
+    - lvgl.page.show: page_connecting
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none     # steadier link for an always-on panel
+  # ESPHome reconnects automatically whenever the link drops; the default
+  # 15-min reboot_timeout stays as a last-resort recovery if a reconnect wedges.

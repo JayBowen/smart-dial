@@ -1,0 +1,455 @@
+# =============================================================================
+# blinds.yaml — cover control for Office/Bedroom curtains + dead-reckoned %
+#
+# Entities: Office(room 2) -> cover.office_curtain
+#           Bedroom(room 3) -> cover.office_curtain_2
+# These covers report supported_features 7 = OPEN(1)|CLOSE(2)|SET_POSITION(4):
+# the STOP(8) bit is absent, and they do NOT push positions mid-move. So:
+#   - a move is DEAD-RECKONED: anchor position + elapsed time / learned
+#     full-travel time gives the live % shown on the page, and
+#   - "Stop" freezes the cover via set_cover_position at that estimate
+#     (set_position to the spot it is passing right now = halt in place).
+#   - Travel time SELF-CALIBRATES per blind from completed runs (seeded by
+#     ${blinds_travel_s}, persisted across reboots). Stop/reversal cancels a
+#     calibration session so interrupted runs never pollute the learning.
+#   - While moving, HA is asked every 2s to re-poll the integration
+#     (homeassistant.update_entity); any real value re-anchors the estimate.
+# =============================================================================
+
+globals:
+  - id: blinds_pos          # cover current_position per room; -1 = unknown. Office=2, Bedroom=3.
+    type: int[4]
+    restore_value: false
+    initial_value: '{-1, -1, -1, -1}'
+  # --- dead-reckoning state ---
+  - id: blinds_move_room    # room whose cover we believe is moving; -1 = none
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: blinds_move_dir     # +1 opening, -1 closing (valid while blinds_move_room >= 0)
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: blinds_move_start   # estimated position (0..100) when the move started
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: blinds_move_ms      # millis() when the move started
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  # --- self-calibration: learned full-travel time per blind (ms, persisted) ---
+  - id: travel_ms_office
+    type: int
+    restore_value: true
+    initial_value: '(int) (${blinds_travel_s} * 1000)'
+  - id: travel_ms_bedroom
+    type: int
+    restore_value: true
+    initial_value: '(int) (${blinds_travel_s} * 1000)'
+  - id: cal_room            # room of the in-flight calibration run; -1 = none
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: cal_start           # position when the calibration run started
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: cal_ms              # millis() when the calibration run started
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+# Dead-reckoning ticker: while a blind is (believed) moving, refresh the live %
+# on the blinds page every half second, and mark the move finished once it must
+# have reached its end stop.
+interval:
+  - interval: 500ms
+    then:
+      - if:
+          condition: {lambda: 'return id(blinds_move_dir) != 0;'}
+          then:
+            - lambda: |-
+                int room = id(blinds_move_room);
+                const uint32_t travel = (uint32_t) ((room == 2) ? id(travel_ms_office) : id(travel_ms_bedroom));
+                int dist = (id(blinds_move_dir) > 0) ? (100 - id(blinds_move_start)) : id(blinds_move_start);
+                uint32_t need = travel * (uint32_t) dist / 100;
+                if (millis() - id(blinds_move_ms) >= need) {       // display estimate says it finished
+                  // (the calibration session stays open -- it ends when HA's real
+                  // end-of-move position arrives and the travel time is learned)
+                  id(blinds_pos)[room] = (id(blinds_move_dir) > 0) ? 100 : 0;
+                  id(blinds_move_dir)  = 0;
+                  id(blinds_move_room) = -1;
+                }
+            - if:
+                condition: {lambda: 'return id(ui_state) == 4;'}
+                then: [script.execute: render]
+
+  # "Pull" path: while a blind is moving, ask HA every 2s to re-poll the cover
+  # integration (homeassistant.update_entity). If the integration can read the
+  # position on demand, fresh values flow back through the position sensors and
+  # re-anchor the dead-reckoning to the real position. If the curtain firmware
+  # only reports at move end, these polls are harmless no-ops.
+  - interval: 2s
+    then:
+      - if:
+          condition: {lambda: 'return id(blinds_move_dir) != 0 && id(blinds_move_room) == 2;'}
+          then:
+            - homeassistant.action:
+                action: homeassistant.update_entity
+                data: {entity_id: cover.office_curtain}
+      - if:
+          condition: {lambda: 'return id(blinds_move_dir) != 0 && id(blinds_move_room) == 3;'}
+          then:
+            - homeassistant.action:
+                action: homeassistant.update_entity
+                data: {entity_id: cover.office_curtain_2}
+
+script:
+  # Drive the selected room's cover. dir: +1 = open, 0 = stop, -1 = close.
+  # See the header of this file for the dead-reckoning / calibration design.
+  - id: move_blinds
+    parameters:
+      dir: int
+    then:
+      - lambda: |-                               # dead-reckoning + calibration bookkeeping
+          int room = id(selected_room);
+          if (room != 2 && room != 3) return;
+          const uint32_t travel = (uint32_t) ((room == 2) ? id(travel_ms_office) : id(travel_ms_bedroom));
+          if (dir != 0) {                        // starting (or reversing) a move
+            int start;
+            if (id(blinds_move_room) == room && id(blinds_move_dir) != 0) {
+              if (id(blinds_move_dir) == dir) return;        // same command re-pressed: keep anchor
+              int32_t d = (int32_t) ((millis() - id(blinds_move_ms)) * 100 / travel);
+              start = id(blinds_move_start) + id(blinds_move_dir) * d;   // reversal: anchor = current estimate
+              id(cal_room) = -1;                             // mixed-direction run: useless for calibration
+            } else {
+              start = id(blinds_pos)[room];
+              if (start < 0) start = (dir > 0) ? 0 : 100;    // unknown: assume the far end
+              id(cal_room)  = room;                          // fresh run: open a calibration session
+              id(cal_start) = start;
+              id(cal_ms)    = millis();
+            }
+            if (start < 0) start = 0;
+            if (start > 100) start = 100;
+            id(blinds_move_room)  = room;
+            id(blinds_move_dir)   = dir;
+            id(blinds_move_start) = start;
+            id(blinds_move_ms)    = millis();
+          } else if (id(blinds_move_room) == room && id(blinds_move_dir) != 0) {
+            // stop while moving: estimate where it is NOW; the set_cover_position
+            // action below freezes it there
+            int32_t d = (int32_t) ((millis() - id(blinds_move_ms)) * 100 / travel);
+            int est = id(blinds_move_start) + id(blinds_move_dir) * d;
+            if (est < 0) est = 0;
+            if (est > 100) est = 100;
+            id(blinds_pos)[room] = est;
+            id(blinds_move_dir)  = 0;
+            id(blinds_move_room) = -1;
+            id(cal_room)         = -1;           // interrupted run: skip calibration
+          }
+      - if:
+          condition: {lambda: 'return id(selected_room) == 2 && dir > 0;'}
+          then:
+            - homeassistant.action: {action: cover.open_cover,  data: {entity_id: cover.office_curtain}}
+      - if:
+          condition: {lambda: 'return id(selected_room) == 2 && dir == 0 && id(blinds_pos)[2] >= 0;'}
+          then:
+            - homeassistant.action:
+                action: cover.set_cover_position
+                data:
+                  entity_id: cover.office_curtain
+                  position: !lambda 'return id(blinds_pos)[2];'
+      - if:
+          condition: {lambda: 'return id(selected_room) == 2 && dir == 0 && id(blinds_pos)[2] < 0;'}
+          then:
+            - homeassistant.action: {action: cover.stop_cover,  data: {entity_id: cover.office_curtain}}
+      - if:
+          condition: {lambda: 'return id(selected_room) == 2 && dir < 0;'}
+          then:
+            - homeassistant.action: {action: cover.close_cover, data: {entity_id: cover.office_curtain}}
+      - if:
+          condition: {lambda: 'return id(selected_room) == 3 && dir > 0;'}
+          then:
+            - homeassistant.action: {action: cover.open_cover,  data: {entity_id: cover.office_curtain_2}}
+      - if:
+          condition: {lambda: 'return id(selected_room) == 3 && dir == 0 && id(blinds_pos)[3] >= 0;'}
+          then:
+            - homeassistant.action:
+                action: cover.set_cover_position
+                data:
+                  entity_id: cover.office_curtain_2
+                  position: !lambda 'return id(blinds_pos)[3];'
+      - if:
+          condition: {lambda: 'return id(selected_room) == 3 && dir == 0 && id(blinds_pos)[3] < 0;'}
+          then:
+            - homeassistant.action: {action: cover.stop_cover,  data: {entity_id: cover.office_curtain_2}}
+      - if:
+          condition: {lambda: 'return id(selected_room) == 3 && dir < 0;'}
+          then:
+            - homeassistant.action: {action: cover.close_cover, data: {entity_id: cover.office_curtain_2}}
+      - script.execute: render                   # reflect the new state/estimate immediately
+
+# --- cover position (0=closed .. 100=open) for the two blinds ---
+# Feeds blinds_pos[] -> render -> blinds_pos_label, re-anchors the dead
+# reckoning, and LEARNS the travel time (self-calibration). The INFO logs make
+# it easy to confirm in the device log what HA is pushing and what is learned.
+sensor:
+  - platform: homeassistant
+    id: r2_blinds_pos
+    entity_id: cover.office_curtain
+    attribute: current_position
+    on_value:
+      then:
+        - lambda: |-
+            int p = (int) x;
+            id(blinds_pos)[2] = p;
+            if (id(cal_room) == 2) {             // calibration: learn travel time from this run
+              uint32_t el = millis() - id(cal_ms);
+              int dist = p - id(cal_start);
+              if (dist < 0) dist = -dist;
+              if (el > 180000) {
+                id(cal_room) = -1;               // stale session: discard
+              } else if (dist >= 30) {           // enough travel for a trustworthy sample
+                int implied = (int) (el * 100 / (uint32_t) dist);
+                if (implied < 2000) implied = 2000;
+                if (implied > 120000) implied = 120000;
+                int cur = id(travel_ms_office);
+                // big discrepancy (e.g. untouched seed): replace; otherwise fine-tune
+                id(travel_ms_office) = (implied > cur * 2 || implied < cur / 2) ? implied : (cur + implied) / 2;
+                id(cal_room) = -1;               // one sample per run
+                ESP_LOGI("blinds", "Learned travel (Office): %d ms", id(travel_ms_office));
+              }
+            }
+            if (id(blinds_move_room) == 2 && id(blinds_move_dir) != 0) {
+              // real data arrived mid-move: re-anchor the dead-reckoning on it
+              id(blinds_move_start) = p;
+              id(blinds_move_ms) = millis();
+            }
+        - logger.log:
+            level: INFO
+            format: "Blinds pos (Office) -> %d%%"
+            args: ['id(blinds_pos)[2]']
+        - if:
+            condition: {lambda: 'return id(ui_state) == 4 && id(selected_room) == 2;'}
+            then: [script.execute: render]
+  - platform: homeassistant
+    id: r3_blinds_pos
+    entity_id: cover.office_curtain_2
+    attribute: current_position
+    on_value:
+      then:
+        - lambda: |-
+            int p = (int) x;
+            id(blinds_pos)[3] = p;
+            if (id(cal_room) == 3) {             // calibration: learn travel time from this run
+              uint32_t el = millis() - id(cal_ms);
+              int dist = p - id(cal_start);
+              if (dist < 0) dist = -dist;
+              if (el > 180000) {
+                id(cal_room) = -1;               // stale session: discard
+              } else if (dist >= 30) {           // enough travel for a trustworthy sample
+                int implied = (int) (el * 100 / (uint32_t) dist);
+                if (implied < 2000) implied = 2000;
+                if (implied > 120000) implied = 120000;
+                int cur = id(travel_ms_bedroom);
+                // big discrepancy (e.g. untouched seed): replace; otherwise fine-tune
+                id(travel_ms_bedroom) = (implied > cur * 2 || implied < cur / 2) ? implied : (cur + implied) / 2;
+                id(cal_room) = -1;               // one sample per run
+                ESP_LOGI("blinds", "Learned travel (Bedroom): %d ms", id(travel_ms_bedroom));
+              }
+            }
+            if (id(blinds_move_room) == 3 && id(blinds_move_dir) != 0) {
+              // real data arrived mid-move: re-anchor the dead-reckoning on it
+              id(blinds_move_start) = p;
+              id(blinds_move_ms) = millis();
+            }
+        - logger.log:
+            level: INFO
+            format: "Blinds pos (Bedroom) -> %d%%"
+            args: ['id(blinds_pos)[3]']
+        - if:
+            condition: {lambda: 'return id(ui_state) == 4 && id(selected_room) == 3;'}
+            then: [script.execute: render]
+
+lvgl:
+  pages:
+    # --- Blinds control (Office/Bedroom only) ---
+    # Google-Home-style row: three round blue buttons (Open / Stop / Close) with
+    # labels below, live position % above.
+    - id: page_blinds
+      widgets:
+        - label:
+            id: blinds_room_label
+            align: TOP_MID
+            y: 10
+            text: "Room"
+            text_font: font_value
+            text_color: 0xFFFFFF
+        - label:                       # live current_position (0..100%), blue
+            id: blinds_pos_label
+            align: CENTER
+            y: -80
+            text: "--%"
+            text_font: font_value
+            text_color: 0x4C96D3
+        - button:                      # OPEN (left) -> cover.open_cover
+            id: blinds_open_btn
+            align: CENTER
+            x: -110
+            y: -16
+            width: 80
+            height: 80
+            radius: 40
+            bg_color: 0x4285F4
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x6FA3F7
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: move_blinds
+                          dir: 1
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "\U000F0360"           # mdi:menu-up (solid triangle up)
+                  text_font: font_icon_big
+                  text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            x: -110
+            y: 48
+            text: "Open"
+            text_font: font_title
+            text_color: 0xCCCCCC
+        - button:                      # STOP (center) -> freeze in place (move_blinds dir 0)
+            id: blinds_stop_btn
+            align: CENTER
+            x: 0
+            y: -16
+            width: 80
+            height: 80
+            radius: 40
+            bg_color: 0x4285F4
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x6FA3F7
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: move_blinds
+                          dir: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "\U000F03E4"           # mdi:pause
+                  text_font: font_icon_big
+                  text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            x: 0
+            y: 48
+            text: "Stop"
+            text_font: font_title
+            text_color: 0xCCCCCC
+        - button:                      # CLOSE (right) -> cover.close_cover
+            id: blinds_close_btn
+            align: CENTER
+            x: 110
+            y: -16
+            width: 80
+            height: 80
+            radius: 40
+            bg_color: 0x4285F4
+            bg_opa: 100%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            pressed:
+              bg_color: 0x6FA3F7
+              bg_opa: 100%
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - script.execute:
+                          id: move_blinds
+                          dir: -1
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "\U000F035D"           # mdi:menu-down (solid triangle down)
+                  text_font: font_icon_big
+                  text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            x: 110
+            y: 48
+            text: "Close"
+            text_font: font_title
+            text_color: 0xCCCCCC
+        - button:
+            id: blinds_back_btn
+            align: CENTER
+            y: ${back_btn_y}
+            width: 96
+            height: 96
+            bg_opa: 0%
+            border_width: 0
+            shadow_width: 0
+            pad_all: 0
+            on_click:
+              then:
+                - script.execute: screen_wake
+                - if:
+                    condition:
+                      lambda: 'return !id(touch_moved);'
+                    then:
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(blinds_back_bg), lv_color_hex(0xD3964C), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(blinds_back_bg), LV_OPA_COVER, LV_PART_MAIN);
+                      - delay: ${tap_ack_ms}   # style change invalidated just the widget; LVGL paints it during this delay
+                      - lambda: |-
+                          lv_obj_set_style_bg_color(id(blinds_back_bg), lv_color_hex(0x474747), LV_PART_MAIN);
+                          lv_obj_set_style_bg_opa(id(blinds_back_bg), (lv_opa_t) 89, LV_PART_MAIN);   // back to 35%
+                      - script.execute: go_back
+            widgets:
+              - obj:
+                  id: blinds_back_bg
+                  align: CENTER
+                  width: 64
+                  height: 64
+                  radius: 32
+                  bg_color: 0x474747
+                  bg_opa: 35%
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "\U000F004D"
+                        text_font: font_icon
+                        text_color: 0x888888

@@ -1,0 +1,66 @@
+# =============================================================================
+# hardware.yaml — board, memory, buses, display panel, backlight, encoder HW
+# Scope: physical hardware only; no UI logic lives here.
+# =============================================================================
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz      # pin to max (older ESPHome defaulted to 160MHz); +50% render speed
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+# Rotary encoder driver for the knob ring (community component).
+# NOTE: tracks a moving branch; consider pinning `ref` to a commit hash.
+external_components:
+  - source:
+      type: git
+      url: https://github.com/KrX3D/WaveShare-Knob-Esp32S3
+      ref: main
+    components: [rotary_encoder_custom]
+
+i2c:
+  sda: GPIO11
+  scl: GPIO12
+  scan: true
+  frequency: 400kHz
+
+spi:
+  - id: display_qspi
+    type: quad
+    clk_pin: GPIO13
+    data_pins: [GPIO15, GPIO16, GPIO17, GPIO18]
+
+output:
+  - platform: ledc
+    pin: GPIO47
+    id: backlight_output
+
+light:
+  - platform: monochromatic
+    name: "Backlight"
+    id: backlight
+    output: backlight_output
+    restore_mode: ALWAYS_ON
+    default_transition_length: ${backlight_fade}   # fade (not snap) on every wake/dim/sleep
+
+display:
+  - platform: mipi_spi
+    id: main_display
+    model: JC3636W518V2
+    spi_id: display_qspi
+    dimensions:
+      width: 360
+      height: 360
+    cs_pin: GPIO14
+    reset_pin: GPIO21
+    data_rate: 80MHz
+    color_order: rgb
+    invert_colors: true
+    auto_clear_enabled: false
+    update_interval: never

@@ -1,0 +1,11 @@
+# WiFi credentials etc. — real values live in secrets.yaml (never committed)
+secrets.yaml
+
+# ESPHome build artifacts
+.esphome/
+
+# local toolchain
+.venv/
+
+# OS noise
+.DS_Store

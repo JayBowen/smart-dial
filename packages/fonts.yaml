@@ -1,0 +1,41 @@
+# =============================================================================
+# fonts.yaml — Roboto text fonts + Material Design Icons glyph subsets
+# Icon codepoints are verified against the MDI webfont CSS; when adding one,
+# check https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/master/css/materialdesignicons.css
+# (names are NOT guessable: e.g. menu-up is F0360 but menu-down is F035D).
+# =============================================================================
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_title
+    size: 18
+    bpp: 4
+  - file: "gfonts://Roboto"
+    id: font_value
+    size: 28
+    bpp: 4
+  - file: "gfonts://Roboto"
+    id: font_big
+    size: 60
+    bpp: 4
+    glyphs: "°-.:0123456789"
+  - file: "https://github.com/Templarian/MaterialDesign-Webfont/raw/master/fonts/materialdesignicons-webfont.ttf"
+    id: font_icon
+    size: 34
+    bpp: 4
+    glyphs: ["\U000F004D"]                       # mdi:arrow-left
+  - file: "https://github.com/Templarian/MaterialDesign-Webfont/raw/master/fonts/materialdesignicons-webfont.ttf"
+    id: font_icon_big
+    size: 54
+    bpp: 4
+    glyphs:                                       # carousel + room-grid + blinds-control icons
+      - "\U000F0238"   # mdi:fire                       (Heat)
+      - "\U000F0335"   # mdi:lightbulb                  (Light)
+      - "\U000F00AC"   # mdi:blinds                     (Blinds)
+      - "\U000F04B9"   # mdi:sofa                       (Living room)
+      - "\U000F109E"   # mdi:coat-rack                  (Hallway)
+      - "\U000F1239"   # mdi:desk                       (Office)
+      - "\U000F02E3"   # mdi:bed                        (Bedroom)
+      - "\U000F0360"   # mdi:menu-up                    (Blinds open: solid triangle up)
+      - "\U000F035D"   # mdi:menu-down                  (Blinds close: solid triangle down)
+      - "\U000F03E4"   # mdi:pause                      (Blinds stop)
