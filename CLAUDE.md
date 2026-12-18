@@ -49,7 +49,7 @@ inblk { if ($0 ~ /^[[:space:]]*$/) next
 | File | Owns |
 |---|---|
 | `smart-dial.yaml` | substitutions (all tunables), device identity, on_boot, package list |
-| `packages/hardware.yaml` | board, PSRAM, buses, display, backlight, encoder component source |
+| `packages/hardware.yaml` | board, PSRAM, buses, display, backlight, vendored encoder component (`components/rotary_encoder_custom/`) |
 | `packages/connectivity.yaml` | logger, HA api (+`connected` flag), ota, wifi |
 | `packages/fonts.yaml` | Roboto fonts + MDI glyph subsets |
 | `packages/ui_core.yaml` | lvgl root (buffer, rotation), edge vignette, page_connecting |

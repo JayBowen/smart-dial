@@ -15,13 +15,14 @@ psram:
   mode: octal
   speed: 80MHz
 
-# Rotary encoder driver for the knob ring (community component).
-# NOTE: tracks a moving branch; consider pinning `ref` to a commit hash.
+# Rotary encoder driver for the knob ring.
+# Vendored locally in components/rotary_encoder_custom/ (see NOTICE.md there
+# for origin, exact commit, and license) -- removes a build-time dependency
+# on the upstream repo, which tracked a moving branch.
 external_components:
   - source:
-      type: git
-      url: https://github.com/KrX3D/WaveShare-Knob-Esp32S3
-      ref: main
+      type: local
+      path: components
     components: [rotary_encoder_custom]
 
 i2c:

@@ -18,7 +18,7 @@ editing rules are in `CLAUDE.md`.
 |---|---|
 | Display | ST77916 (`JC3636W518V2`) 360x360 over quad-SPI: clk GPIO13, data GPIO15/16/17/18, cs GPIO14, reset GPIO21, 80MHz data rate, invert_colors, rgb order |
 | Touch | CST816 on I2C (sda GPIO11, scl GPIO12), int GPIO9, reset GPIO10 |
-| Encoder | GPIO8 / GPIO7 via `rotary_encoder_custom` (community component, KrX3D repo — tracks `main`; consider pinning a commit) |
+| Encoder | GPIO8 / GPIO7 via `rotary_encoder_custom`, vendored locally in `components/` (originally from KrX3D/WaveShare-Knob-Esp32S3 — see `components/rotary_encoder_custom/NOTICE.md` for origin/commit/license) |
 | Backlight | LEDC PWM on GPIO47, monochromatic light `backlight` |
 | MCU | ESP32-S3 pinned to 240MHz, 8MB octal PSRAM @80MHz, 16MB flash, esp-idf |
 
@@ -29,6 +29,8 @@ The display is round (radius 180): content in the corners simply doesn't render.
 
 ```
 smart-dial.yaml          entry point: tunables (substitutions) + package list
+components/
+  rotary_encoder_custom/ vendored ESPHome component (see its NOTICE.md)
 packages/
   hardware.yaml          board, buses, display, backlight, encoder component
   connectivity.yaml      wifi, HA api (+`connected` flag), ota, logger
@@ -179,7 +181,9 @@ python3 -m venv .venv && .venv/bin/pip install esphome==2026.11.3   # pin = HA a
   here on 2026-12-18 and verified lossless by rendering both versions through
   `esphome config` and diffing the merged trees (only intentional diff: the
   boot page is now explicit in `on_boot`). **This repo is the only editing
-  surface**; the add-on copy is retired.
+  surface**; the add-on copy is retired. The `rotary_encoder_custom` component
+  was additionally vendored locally the same day (`components/`) to remove the
+  build-time dependency on the upstream repo's moving `main` branch.
 - The recurring historical bug (3 build failures): `#` comments inside C++
   lambda bodies — YAML comments are `#`, but inside `lambda: |-` blocks only
   `//` is valid C++. `CLAUDE.md` has the scanner command; run it before flashing.
@@ -197,7 +201,6 @@ python3 -m venv .venv && .venv/bin/pip install esphome==2026.11.3   # pin = HA a
   dim Open at 100% / Close at 0%; optional thin position bar.
 - **Heat arc min/max tick labels** (15°/25°) at the arc ends.
 - **Font bpp 4→2 for icons** if flash/RAM ever gets tight (not needed yet).
-- Pin the `rotary_encoder_custom` external component to a commit hash.
 - `tap_ack_ms` is shared by room taps and back/center buttons; split it if the
   nav latency ever feels different from the selection latency.
 - Verify on hardware when convenient: gradient vignette alpha rendering
